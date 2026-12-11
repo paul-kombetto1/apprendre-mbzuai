@@ -12,7 +12,7 @@ const App = (function () {
   const STORAGE_KEYS = {
     progress: "apprMBZ_progress", // { [lessonOrRecapId]: { done: true, best: number } }
     mastery: "apprMBZ_mastery",   // { [partId]: { total: number, correct: number } }
-    srs: "apprMBZ_srs",           // { [sourceKey]: { level: number, due: "YYYY-MM-DD" } }
+    srs: "apprMBZ_srs_v2",        // { [sourceKey]: { level, due } } ; v2 car les indices ont changé avec le nouveau cours
     streak: "apprMBZ_streak"      // { count: number, lastDate: "YYYY-MM-DD" | null }
   };
 
@@ -458,6 +458,7 @@ const App = (function () {
     if (parts[0] === "part" && parts[1]) return { name: "part", id: decodeURIComponent(parts[1]) };
     if (parts[0] === "lesson" && parts[1]) return { name: "lesson", id: decodeURIComponent(parts[1]) };
     if (parts[0] === "recap" && parts[1]) return { name: "recap", id: decodeURIComponent(parts[1]) };
+    if (parts[0] === "course" && parts[1]) return { name: "course", id: decodeURIComponent(parts[1]) };
     if (parts[0] === "review") return { name: "review" };
     if (parts[0] === "mixed") return { name: "mixed" };
     return { name: "home" };
@@ -476,6 +477,12 @@ const App = (function () {
     if (route.name === "part") {
       state.session = null;
       renderPart(route.id);
+      return;
+    }
+
+    if (route.name === "course") {
+      state.session = null;
+      renderCourse(route.id);
       return;
     }
 
@@ -644,9 +651,13 @@ const App = (function () {
       const isNext = lesson.id === nextUndoneId;
       const circleContent = isDone ? "✓" : String(idx + 1);
       const stateClass = isDone ? "is-done" : (isNext ? "is-next" : "");
-      const scoreHtml = isDone
+      const lsteps = Array.isArray(lesson.steps) ? lesson.steps : [];
+      const nCours = lsteps.filter(function (st) { return st.type === "learn"; }).length;
+      const nExo = lsteps.length - nCours;
+      const countsHtml = '<span class="lesson-counts">📖 ' + nCours + " fiches de cours · ✍️ " + nExo + " exercices</span>";
+      const scoreHtml = countsHtml + (isDone
         ? '<span class="lesson-best">Meilleur : ' + rec.best + "%</span>"
-        : (isNext ? '<span class="lesson-next-tag">Prochaine leçon</span>' : "");
+        : (isNext ? '<span class="lesson-next-tag">Prochaine leçon</span>' : ""));
 
       return (
         '<button type="button" class="path-node ' + stateClass + '" data-lesson-id="' + escapeHtml(lesson.id) + '">' +
@@ -704,6 +715,8 @@ const App = (function () {
           (part.why
             ? '<p class="part-why"><strong>Pourquoi en IA :</strong> ' + escapeHtml(part.why) + "</p>"
             : "") +
+          '<p class="part-howto">Chaque leçon commence par le cours, puis quelques exercices pour vérifier que c\'est compris.</p>' +
+          '<button type="button" id="btn-read-course" class="btn btn-secondary">📖 Lire tout le cours de cette partie</button>' +
         "</header>" +
 
         '<section class="lesson-path" aria-label="Parcours des leçons">' +
@@ -730,6 +743,88 @@ const App = (function () {
         navigate("#/recap/" + encodeURIComponent(part.id));
       });
     }
+
+    document.getElementById("btn-read-course").addEventListener("click", function () {
+      navigate("#/course/" + encodeURIComponent(part.id));
+    });
+
+    window.scrollTo(0, 0);
+  }
+
+  /* ------------------------------------------------------------------------
+     Lecture du cours complet d'une partie (#/course/:id) : toutes les fiches, sans quiz
+     ------------------------------------------------------------------------ */
+
+  function renderCourse(partId) {
+    const part = findPart(partId);
+    if (!part) {
+      navigate("#/");
+      return;
+    }
+    const color = part.color || "#2563EB";
+    const lessons = Array.isArray(part.lessons) ? part.lessons : [];
+
+    const tocHtml = lessons.map(function (lesson, idx) {
+      return '<li><a href="#" data-goto="sec-' + escapeHtml(lesson.id) + '">' +
+        escapeHtml(lesson.title || lesson.id) + "</a></li>";
+    }).join("");
+
+    const sectionsHtml = lessons.map(function (lesson, idx) {
+      const cards = (Array.isArray(lesson.steps) ? lesson.steps : []).filter(function (st) {
+        return st.type === "learn";
+      });
+      const cardsHtml = cards.map(function (st) {
+        return '<div class="learn-card course-card">' +
+            '<h3 class="learn-title">' + formatRichHtml(st.title || "") + "</h3>" +
+            '<div class="learn-html">' + formatRichHtml(st.html || "") + "</div>" +
+          "</div>";
+      }).join("");
+      return '<section class="course-section" id="sec-' + escapeHtml(lesson.id) + '">' +
+          '<h2 class="course-lesson-title" style="color:' + escapeHtml(color) + '">Leçon ' + (idx + 1) + " · " + escapeHtml(lesson.title || lesson.id) + "</h2>" +
+          cardsHtml +
+          '<button type="button" class="btn btn-primary course-practice" data-lesson-id="' + escapeHtml(lesson.id) + '" style="background:' + escapeHtml(color) + '">✍️ Faire la leçon avec ses exercices</button>' +
+        "</section>";
+    }).join("");
+
+    const points = part.recap && Array.isArray(part.recap.points) ? part.recap.points : [];
+    const recapHtml = points.length
+      ? '<section class="course-section"><h2 class="course-lesson-title" style="color:' + escapeHtml(color) + '">À retenir</h2>' +
+          '<div class="learn-card course-card"><ol class="recap-points">' +
+          points.map(function (pt) { return "<li>" + formatRichHtml(pt) + "</li>"; }).join("") +
+          "</ol></div></section>"
+      : "";
+
+    state.rootEl.innerHTML =
+      '<div class="screen course-screen">' +
+        '<div class="top-nav">' +
+          '<button type="button" id="btn-back-part" class="btn-back">← Retour</button>' +
+        "</div>" +
+        '<header class="part-detail-header" style="border-top: 5px solid ' + escapeHtml(color) + '">' +
+          '<div class="part-detail-title-row">' +
+            '<span class="part-detail-icon" aria-hidden="true">' + escapeHtml(part.icon || "📘") + "</span>" +
+            '<h1 class="part-detail-title">Cours : ' + escapeHtml(part.title || part.id) + "</h1>" +
+          "</div>" +
+          '<ol class="course-toc">' + tocHtml + "</ol>" +
+        "</header>" +
+        sectionsHtml +
+        recapHtml +
+      "</div>";
+
+    document.getElementById("btn-back-part").addEventListener("click", function () {
+      navigate("#/part/" + encodeURIComponent(part.id));
+    });
+    state.rootEl.querySelectorAll("[data-goto]").forEach(function (a) {
+      a.addEventListener("click", function (ev) {
+        ev.preventDefault();
+        const target = document.getElementById(a.getAttribute("data-goto"));
+        if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+    });
+    state.rootEl.querySelectorAll(".course-practice").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        navigate("#/lesson/" + encodeURIComponent(btn.getAttribute("data-lesson-id")));
+      });
+    });
 
     window.scrollTo(0, 0);
   }
@@ -900,6 +995,11 @@ const App = (function () {
     const pct = Math.round((s.doneCount / s.queue.length) * 100);
 
     const badges = [];
+    if (step.type === "learn") {
+      badges.push('<span class="step-badge badge-cours">📖 Cours</span>');
+    } else if (!step.pre) {
+      badges.push('<span class="step-badge badge-exo">✍️ Exercice</span>');
+    }
     if (step.pre) {
       badges.push('<span class="step-badge badge-pre">Devine d\'abord 🤔</span>');
     }
